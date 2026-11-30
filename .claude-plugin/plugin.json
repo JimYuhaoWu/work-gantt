@@ -1,0 +1,6 @@
+{
+  "name": "work-gantt",
+  "version": "0.2.0",
+  "description": "A Gantt pane of your projects and milestones, fed by the activity in your Claude Code sessions",
+  "types": "./types/index.d.ts"
+}

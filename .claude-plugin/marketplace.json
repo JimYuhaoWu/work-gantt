@@ -1,0 +1,11 @@
+{
+  "name": "work-gantt",
+  "owner": { "name": "JimYuhaoWu" },
+  "plugins": [
+    {
+      "name": "work-gantt",
+      "source": "./",
+      "description": "A Gantt pane of your projects and milestones, fed by the activity in your Claude Code sessions"
+    }
+  ]
+}

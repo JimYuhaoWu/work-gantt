@@ -1,0 +1,182 @@
+import type { EngineInterface } from 'claude-code'
+
+import type { WorkSession } from '../types'
+import { localDay } from './dates'
+
+const CHUNK = 4 * 1024 * 1024
+
+const textOf = (content: unknown): string => {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    return content
+      .map(b => (b && typeof b === 'object' && (b as { type?: string }).type === 'text' ? String((b as { text?: string }).text ?? '') : ''))
+      .join('\n')
+  }
+  return ''
+}
+
+const clip = (s: string, n: number): string => {
+  const one = s
+    .replace(/<(command-name|command-message|command-args|local-command-stdout|local-command-caveat)>[\s\S]*?<\/\1>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return one.length > n ? `${one.slice(0, n - 1)}…` : one
+}
+
+/** a prompt the person typed, not a tool result, a hook's note or a subagent's */
+const isHumanPrompt = (line: string): boolean => {
+  if (!line.includes('"type":"user"')) return false
+  if (line.includes('"origin":{"kind":"human"}')) return true
+  if (line.includes('"origin":')) return false
+  return !line.includes('"toolUseResult"') && !line.includes('"isMeta":true') && !line.includes('"isSidechain":true') && !line.includes('"tool_result"')
+}
+
+const STAMP = /"timestamp":"([^"]+)"/
+
+const fresh = (id: string, path: string): WorkSession => ({
+  id,
+  path,
+  cwd: '',
+  title: '',
+  firstPrompt: '',
+  lastPrompt: '',
+  started: '',
+  lastActive: '',
+  prompts: {},
+  work: {},
+  prUrls: [],
+  size: 0,
+  scanned: 0,
+})
+
+/** reads what was added to one transcript since `prev` saw it */
+export async function scanFile(
+  $: EngineInterface,
+  id: string,
+  path: string,
+  size: number,
+  prev: WorkSession | undefined,
+  offsetHours: number,
+): Promise<WorkSession> {
+  const grown = prev !== undefined && prev.path === path && size >= prev.scanned
+  const info: WorkSession = grown
+    ? { ...prev, prompts: { ...prev.prompts }, work: { ...prev.work }, prUrls: [...prev.prUrls] }
+    : fresh(id, path)
+  let titleCustom = ''
+  let titleAi = ''
+  let offset = info.scanned
+  let carry = ''
+  while (offset < size) {
+    const length = Math.min(CHUNK, size - offset)
+    const text = carry + (await $.fs.read(path, { offset, length }))
+    offset += length
+    const cut = offset < size ? text.lastIndexOf('\n') : text.length
+    carry = cut >= 0 ? text.slice(cut + 1) : text
+    const body = cut >= 0 ? text.slice(0, cut) : ''
+    for (const line of body.split('\n')) {
+      if (line.length < 2) continue
+      if (line.startsWith('{"type":"custom-title"') || line.startsWith('{"type":"ai-title"') || line.startsWith('{"type":"last-prompt"') || line.startsWith('{"type":"pr-link"')) {
+        try {
+          const o = JSON.parse(line) as { customTitle?: string; aiTitle?: string; lastPrompt?: string; prUrl?: string }
+          if (o.customTitle) titleCustom = o.customTitle
+          if (o.aiTitle) titleAi = o.aiTitle
+          if (o.lastPrompt) info.lastPrompt = clip(o.lastPrompt, 200)
+          if (o.prUrl && !info.prUrls.includes(o.prUrl)) info.prUrls.push(o.prUrl)
+        } catch {
+          // a cut line: skip it
+        }
+        continue
+      }
+      const stamp = STAMP.exec(line)?.[1]
+      if (stamp === undefined) continue
+      if (info.cwd === '') {
+        const cwd = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(line)?.[1]
+        if (cwd) info.cwd = cwd.replace(/\\\\/g, '\\')
+      }
+      if (info.started === '' || stamp < info.started) info.started = stamp
+      if (stamp > info.lastActive) info.lastActive = stamp
+      const day = localDay(stamp, offsetHours)
+      if (isHumanPrompt(line)) {
+        info.prompts[day] = (info.prompts[day] ?? 0) + 1
+        if (info.firstPrompt === '') {
+          try {
+            const o = JSON.parse(line) as { message?: { content?: unknown } }
+            const first = clip(textOf(o.message?.content), 200)
+            if (!first.startsWith('This session is being continued')) info.firstPrompt = first
+          } catch {
+            // leave it empty
+          }
+        }
+      } else if (line.includes('"type":"assistant"')) {
+        info.work[day] = (info.work[day] ?? 0) + 1
+      }
+    }
+  }
+  info.title = clip(titleCustom || titleAi || (grown ? prev.title : '') || info.firstPrompt || id.slice(0, 8), 90)
+  info.size = size
+  info.scanned = size
+  return info
+}
+
+/** project folders under ~/.claude/projects that hold real work, not temp runs */
+const isWorkDir = (name: string): boolean => !/-AppData-Local-Temp|^-tmp-|^-private-var-folders-|^-var-folders-/i.test(name)
+
+export async function scanAll(
+  $: EngineInterface,
+  projectsDir: string,
+  prev: readonly WorkSession[],
+  offsetHours: number,
+  onProgress: (done: number, total: number) => Promise<void>,
+): Promise<WorkSession[]> {
+  const SEP = projectsDir.includes('\\') ? '\\' : '/'
+  const byId = new Map(prev.map(s => [s.id, s]))
+  const files: { id: string; path: string; size: number }[] = []
+  for (const dir of await $.fs.list(projectsDir)) {
+    if (dir.kind !== 'dir' || !isWorkDir(dir.name)) continue
+    const base = `${projectsDir}${SEP}${dir.name}`
+    for (const f of await $.fs.list(base)) {
+      if (f.kind === 'file' && f.name.endsWith('.jsonl')) {
+        files.push({ id: f.name.slice(0, -6), path: `${base}${SEP}${f.name}`, size: f.size })
+      }
+    }
+  }
+  const out: WorkSession[] = []
+  let done = 0
+  for (const f of files) {
+    const old = byId.get(f.id)
+    if (old !== undefined && old.path === f.path && old.size === f.size) {
+      out.push(old)
+    } else {
+      try {
+        const info = await scanFile($, f.id, f.path, f.size, old, offsetHours)
+        if (info.started !== '') out.push(info)
+      } catch {
+        if (old !== undefined) out.push(old)
+      }
+      done += 1
+      await onProgress(done, files.length)
+    }
+  }
+  return out.sort((a, b) => (a.lastActive < b.lastActive ? 1 : -1))
+}
+
+/** the newest prompts and replies of one transcript, as plain text for a summary */
+export async function tailText($: EngineInterface, s: WorkSession, budget: number): Promise<string> {
+  const length = Math.min(s.size, 600_000)
+  const raw = await $.fs.read(s.path, { offset: s.size - length, length })
+  const rows: string[] = []
+  for (const line of raw.split('\n').slice(1)) {
+    const human = isHumanPrompt(line)
+    if (!human && !line.includes('"type":"assistant"')) continue
+    try {
+      const o = JSON.parse(line) as { message?: { content?: unknown } }
+      const t = textOf(o.message?.content).trim()
+      if (t !== '') rows.push(`${human ? 'USER' : 'CLAUDE'}: ${t.length > 1500 ? `${t.slice(0, 1500)}…` : t}`)
+    } catch {
+      // skip a cut line
+    }
+  }
+  let text = ''
+  for (let i = rows.length - 1; i >= 0 && text.length < budget; i -= 1) text = `${rows[i]}\n\n${text}`
+  return text.slice(-budget)
+}
