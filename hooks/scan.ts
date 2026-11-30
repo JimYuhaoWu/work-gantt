@@ -65,14 +65,14 @@ export async function scanFile(
   let titleCustom = ''
   let titleAi = ''
   let offset = info.scanned
-  let carry = ''
   while (offset < size) {
     const length = Math.min(CHUNK, size - offset)
-    const text = carry + (await $.fs.read(path, { offset, length }))
-    offset += length
-    const cut = offset < size ? text.lastIndexOf('\n') : text.length
-    carry = cut >= 0 ? text.slice(cut + 1) : text
-    const body = cut >= 0 ? text.slice(0, cut) : ''
+    const text: string = await $.fs.read(path, { offset, length })
+    const cut = text.lastIndexOf('\n')
+    if (cut < 0 && offset + length >= size) break // only an unfinished line is left: read it next time
+    // advance by the bytes of whole lines, so a character cut at the chunk edge is read again whole
+    const body = cut >= 0 ? text.slice(0, cut) : text
+    offset += cut >= 0 ? Buffer.byteLength(text.slice(0, cut + 1), 'utf8') : length
     for (const line of body.split('\n')) {
       if (line.length < 2) continue
       if (line.startsWith('{"type":"custom-title"') || line.startsWith('{"type":"ai-title"') || line.startsWith('{"type":"last-prompt"') || line.startsWith('{"type":"pr-link"')) {
@@ -114,7 +114,7 @@ export async function scanFile(
   }
   info.title = clip(titleCustom || titleAi || (grown ? prev.title : '') || info.firstPrompt || id.slice(0, 8), 90)
   info.size = size
-  info.scanned = size
+  info.scanned = offset
   return info
 }
 
@@ -163,9 +163,10 @@ export async function scanAll(
 /** the newest prompts and replies of one transcript, as plain text for a summary */
 export async function tailText($: EngineInterface, s: WorkSession, budget: number): Promise<string> {
   const length = Math.min(s.size, 600_000)
-  const raw = await $.fs.read(s.path, { offset: s.size - length, length })
+  const start = s.size - length
+  const raw = await $.fs.read(s.path, { offset: start, length })
   const rows: string[] = []
-  for (const line of raw.split('\n').slice(1)) {
+  for (const line of raw.split('\n').slice(start > 0 ? 1 : 0)) {
     const human = isHumanPrompt(line)
     if (!human && !line.includes('"type":"assistant"')) continue
     try {

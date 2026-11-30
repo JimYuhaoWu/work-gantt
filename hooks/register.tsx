@@ -481,7 +481,7 @@ export const register: Register = on => {
             </Box>
           )}
           <Box flexDirection="row" gap={1}>
-            <Button key={`del-${p.id}`} plain dimColor onPress={() => void mutatePlan($, pl => ({ ...pl, projects: pl.projects.filter(x => x.id !== p.id) })).then(() => setView($, { selected: undefined }))}>
+            <Button key={`del-${p.id}`} plain dimColor onPress={() => void mutatePlan($, pl => ({ ...pl, projects: pl.projects.filter(x => x.id !== p.id), assign: Object.fromEntries(Object.entries(pl.assign).filter(([, v]) => v !== p.id)) })).then(() => setView($, { selected: undefined }))}>
               Delete project
             </Button>
           </Box>
