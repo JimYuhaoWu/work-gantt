@@ -5,6 +5,21 @@ import { localDay } from './dates'
 
 const CHUNK = 4 * 1024 * 1024
 
+/** UTF-8 bytes of a string: the module runs without Node, so there is no Buffer or TextEncoder */
+const utf8Bytes = (s: string): number => {
+  let n = 0
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i)
+    if (c < 0x80) n += 1
+    else if (c < 0x800) n += 2
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      n += 4
+      i += 1
+    } else n += 3
+  }
+  return n
+}
+
 const textOf = (content: unknown): string => {
   if (typeof content === 'string') return content
   if (Array.isArray(content)) {
@@ -65,14 +80,29 @@ export async function scanFile(
   let titleCustom = ''
   let titleAi = ''
   let offset = info.scanned
+  // inside a line longer than a chunk (a pasted image, a huge tool result): skip to its end
+  let isSkipping = false
   while (offset < size) {
     const length = Math.min(CHUNK, size - offset)
     const text: string = await $.fs.read(path, { offset, length })
     const cut = text.lastIndexOf('\n')
-    if (cut < 0 && offset + length >= size) break // only an unfinished line is left: read it next time
-    // advance by the bytes of whole lines, so a character cut at the chunk edge is read again whole
-    const body = cut >= 0 ? text.slice(0, cut) : text
-    offset += cut >= 0 ? Buffer.byteLength(text.slice(0, cut + 1), 'utf8') : length
+    if (cut < 0) {
+      if (offset + length >= size) break // only an unfinished line is left: read it next time
+      offset += length
+      isSkipping = true
+      continue
+    }
+    let body = text.slice(0, cut)
+    if (isSkipping) {
+      // the chunk may start mid-character, so count the bytes kept back from the end instead
+      offset += length - utf8Bytes(text.slice(cut + 1))
+      const first = body.indexOf('\n')
+      body = first < 0 ? '' : body.slice(first + 1)
+      isSkipping = false
+    } else {
+      // advance by the bytes of whole lines, so a character cut at the chunk edge is read again whole
+      offset += utf8Bytes(text.slice(0, cut + 1))
+    }
     for (const line of body.split('\n')) {
       if (line.length < 2) continue
       if (line.startsWith('{"type":"custom-title"') || line.startsWith('{"type":"ai-title"') || line.startsWith('{"type":"last-prompt"') || line.startsWith('{"type":"pr-link"')) {
