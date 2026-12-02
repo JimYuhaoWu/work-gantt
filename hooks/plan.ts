@@ -36,8 +36,89 @@ export const projectOf = (plan: Plan, s: WorkSession): string | undefined => {
   }
   if (best) return best.id
   const hay = `${s.title} ${s.firstPrompt}`.toLowerCase()
-  return plan.projects.find(p => (p.keywords ?? []).some(k => k.trim() !== '' && hasWord(hay, k.trim())))?.id
+  // a thread's keywords are more specific than its parent's: try the deepest first
+  const byDepth = [...plan.projects].sort((a, b) => depthOf(plan, b.id) - depthOf(plan, a.id))
+  return byDepth.find(p => (p.keywords ?? []).some(k => k.trim() !== '' && hasWord(hay, k.trim())))?.id
 }
+
+// ---------- threads (sub-projects) ----------
+
+/** how many parents up to the top level (0 = top level) */
+export const depthOf = (plan: Plan, id: string): number => {
+  let n = 0
+  let cur = plan.projects.find(p => p.id === id)
+  while (cur?.parent !== undefined && n < 20) {
+    const up = cur.parent
+    cur = plan.projects.find(p => p.id === up)
+    n += 1
+  }
+  return n
+}
+
+/** a parent that is missing, itself, or part of a loop is dropped: the project goes to the top level */
+export const fixParents = (projects: readonly Project[]): Project[] => {
+  const byId = new Map(projects.map(p => [p.id, p]))
+  return projects.map(p => {
+    if (p.parent === undefined) return p
+    const seen = new Set([p.id])
+    let cur = byId.get(p.parent)
+    if (cur === undefined) return { ...p, parent: undefined }
+    while (cur !== undefined) {
+      if (seen.has(cur.id)) return { ...p, parent: undefined }
+      seen.add(cur.id)
+      cur = cur.parent !== undefined ? byId.get(cur.parent) : undefined
+    }
+    return p
+  })
+}
+
+/** parent id ('' = top level) -> its threads, in plan-file order */
+export const kidsOf = (plan: Plan): Map<string, Project[]> => {
+  const m = new Map<string, Project[]>()
+  for (const p of plan.projects) {
+    const k = p.parent ?? ''
+    const l = m.get(k) ?? []
+    l.push(p)
+    m.set(k, l)
+  }
+  return m
+}
+
+/** every thread under `id`, at any depth */
+export const descendantsOf = (kids: ReadonlyMap<string, readonly Project[]>, id: string): Project[] => {
+  const out: Project[] = []
+  const seen = new Set([id])
+  const stack = [...(kids.get(id) ?? [])]
+  while (stack.length > 0) {
+    const p = stack.pop() as Project
+    if (seen.has(p.id)) continue
+    seen.add(p.id)
+    out.push(p)
+    stack.push(...(kids.get(p.id) ?? []))
+  }
+  return out
+}
+
+/** the plan as an indented list, for menus: each project after its parent */
+export const treeOrder = (plan: Plan): { p: Project; depth: number }[] => {
+  const kids = kidsOf(plan)
+  const out: { p: Project; depth: number }[] = []
+  const walk = (id: string, depth: number): void => {
+    for (const p of kids.get(id) ?? []) {
+      if (out.some(o => o.p.id === p.id)) continue
+      out.push({ p, depth })
+      walk(p.id, depth + 1)
+    }
+  }
+  walk('', 0)
+  return out
+}
+
+/** a menu option per project, threads indented under their parents */
+export const projectOptions = (plan: Plan, skip: ReadonlySet<string> = new Set()): { value: string; label: string }[] =>
+  treeOrder(plan)
+    .filter(o => !skip.has(o.p.id))
+    .map(o => ({ value: o.p.id, label: `${o.depth > 0 ? `${'  '.repeat(o.depth - 1)}↳ ` : ''}${o.p.name}` }))
 
 export const sessionsBy = (plan: Plan, sessions: readonly WorkSession[]): Map<string, WorkSession[]> => {
   const m = new Map<string, WorkSession[]>()
@@ -73,15 +154,18 @@ export const activityOf = (list: readonly WorkSession[]): Activity[] => {
 
 export type Span = { start: number; end: number; isOpenEnd: boolean; firstDay?: number; lastDay?: number }
 
-/** the bar's days: the plan's dates where set, else what the sessions show */
-export const spanOf = (p: Project, act: readonly Activity[], today: number): Span => {
+/**
+ * The bar's days: the plan's dates where set, else what the sessions show.
+ * `extra` are days the bar must also cover when its dates are not set: its threads' starts and ends.
+ */
+export const spanOf = (p: Project, act: readonly Activity[], today: number, extra: readonly number[] = []): Span => {
   const firstDay = act[0]?.day
   const lastDay = act.at(-1)?.day
   const msDays = p.milestones.map(m => dayNum(m.date))
-  const start = p.start ? dayNum(p.start) : Math.min(firstDay ?? today, ...msDays, today)
+  const start = p.start ? dayNum(p.start) : Math.min(firstDay ?? today, ...msDays, ...extra, today)
   if (p.end) return { start, end: dayNum(p.end), isOpenEnd: false, firstDay, lastDay }
   const last = Math.max(lastDay ?? start, ...msDays, start)
-  const end = p.status === 'done' ? last : Math.max(last, today) + 7
+  const end = Math.max(p.status === 'done' ? last : Math.max(last, today) + 7, ...extra)
   return { start, end, isOpenEnd: p.status !== 'done', firstDay, lastDay }
 }
 

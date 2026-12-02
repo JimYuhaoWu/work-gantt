@@ -2,6 +2,7 @@ import type { EngineInterface } from 'claude-code'
 
 import type { WorkSession } from '../types'
 import { localDay } from './dates'
+import { markSlots } from './time'
 
 const CHUNK = 4 * 1024 * 1024
 
@@ -77,6 +78,8 @@ export async function scanFile(
   const info: WorkSession = grown
     ? { ...prev, prompts: { ...prev.prompts }, work: { ...prev.work }, prUrls: [...prev.prUrls] }
     : fresh(id, path)
+  const slots = new Map(Object.entries(info.slots ?? {}).map(([d, l]) => [d, new Set(l)]))
+  let lastMs = info.lastMs
   let titleCustom = ''
   let titleAi = ''
   let offset = info.scanned
@@ -125,6 +128,11 @@ export async function scanFile(
       }
       if (info.started === '' || stamp < info.started) info.started = stamp
       if (stamp > info.lastActive) info.lastActive = stamp
+      const ms = Date.parse(stamp)
+      if (!Number.isNaN(ms)) {
+        markSlots(slots, lastMs, ms, offsetHours)
+        lastMs = Math.max(lastMs ?? ms, ms)
+      }
       const day = localDay(stamp, offsetHours)
       if (isHumanPrompt(line)) {
         info.prompts[day] = (info.prompts[day] ?? 0) + 1
@@ -145,6 +153,8 @@ export async function scanFile(
   info.title = clip(titleCustom || titleAi || (grown ? prev.title : '') || info.firstPrompt || id.slice(0, 8), 90)
   info.size = size
   info.scanned = offset
+  info.slots = Object.fromEntries([...slots].map(([d, set]) => [d, [...set].sort((a, b) => a - b)]))
+  info.lastMs = lastMs
   return info
 }
 
@@ -173,7 +183,9 @@ export async function scanAll(
   const out: WorkSession[] = []
   let done = 0
   for (const f of files) {
-    const old = byId.get(f.id)
+    // one scanned before session time was measured is read again from the start
+    const had = byId.get(f.id)
+    const old = had?.slots !== undefined ? had : undefined
     if (old !== undefined && old.path === f.path && old.size === f.size) {
       out.push(old)
     } else {
@@ -181,7 +193,7 @@ export async function scanAll(
         const info = await scanFile($, f.id, f.path, f.size, old, offsetHours)
         if (info.started !== '') out.push(info)
       } catch {
-        if (old !== undefined) out.push(old)
+        if (had !== undefined) out.push(had)
       }
       done += 1
       await onProgress(done, files.length)
