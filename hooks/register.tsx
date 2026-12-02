@@ -4,6 +4,8 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { Milestone, Plan, Project, WorkSession, Status, Summary, View } from '../types'
 import { dayIso, dayNum, isDate, rel, short, todayNum } from './dates'
 import { ganttChart, STATUS_COLOR } from './gantt'
+import { dropRefs, keyOf, prereqOptions, pushAfter } from './deps'
+import type { MsRef } from './deps'
 import { buildModel, isOpenIn, waitOf } from './model'
 import type { Info } from './model'
 import { fixParents, newId, projectOf, projectOptions, SEED } from './plan'
@@ -289,6 +291,25 @@ export const register: Register = on => {
     const lastWk = tt.starts.length - 1
     /** hours over the last `n` weeks (1 = this week so far) */
     const hoursOf = (id: string, n: number): number => tt.rolled.slice(Math.max(0, lastWk - n + 1)).reduce((a, m) => a + (m.get(id) ?? 0), 0)
+    /** a milestone gets a new date; whatever waits on it and can no longer keep its date moves after it */
+    const moveMs = (pid: string, mid: string, date: string): Promise<void> =>
+      mutatePlan($, pl => {
+        const next = { ...pl, projects: pl.projects.map(q => (q.id === pid ? { ...q, milestones: q.milestones.map(x => (x.id === mid ? { ...x, date } : x)) } : q)) }
+        // only a slip pushes: moving a milestone earlier leaves the rest where they are
+        const was = pl.projects.find(q => q.id === pid)?.milestones.find(x => x.id === mid)?.date
+        if (was === undefined || date <= was) return next
+        const r = pushAfter(next, `${pid}/${mid}`, today)
+        if (r.moved.length) {
+          const names = r.moved.map(k => {
+            const [qid, xid] = [k.slice(0, k.indexOf('/')), k.slice(k.indexOf('/') + 1)]
+            const q = r.plan.projects.find(y => y.id === qid)
+            const x = q?.milestones.find(y => y.id === xid)
+            return x ? `${x.name} → ${short(x.date)}` : k
+          })
+          void $.ui.toast(`Moved what waits on it: ${names.join(', ')}`)
+        }
+        return r.plan
+      })
     const waitText = (p: Project): string => {
       const w = waitOf(p, today)
       return w !== undefined && p.waiting ? `⏳ ${p.waiting.on} ${w.days}d${w.isDue ? ' (chase)' : ''}` : ''
@@ -304,6 +325,12 @@ export const register: Register = on => {
             · {model.dueSoon.length} due in 14d · {model.stale.length} active with no session in 7d · {sessions.length} sessions · {hours(tt.total[lastWk])} session time this week
           </Text>
         </Box>
+        {model.atRisk.length > 0 && (
+          <Text color="#b8860b" maxLines={2}>
+            At risk (prerequisites end too late):{' '}
+            {model.atRisk.map(r => `${r.ref.p.name}: ${r.ref.m.name} ${short(r.ref.m.date)} → ${short(dayIso(r.earliest))}`).join(' · ')}
+          </Text>
+        )}
         {model.waiting.length > 0 && (
           <Text color={model.waiting.some(w => w.isDue) ? '#b8860b' : undefined} dimColor={!model.waiting.some(w => w.isDue)} maxLines={2}>
             Waiting: {model.waiting.map(w => `${w.p.name} on ${w.p.waiting?.on ?? '?'}, ${w.days}d${w.isDue ? ' (chase)' : ''}`).join(' · ')}
@@ -396,7 +423,14 @@ export const register: Register = on => {
       </Box>
     )
 
-    const g = ganttChart(model.rows, from, view.span, today, { paneWidth: Math.min(2400, Math.max(360, cols * 7.6)), scale: view.scale ?? 1.5, wide: view.wide ?? 1 })
+    const g = ganttChart(
+      model.rows,
+      from,
+      view.span,
+      today,
+      { paneWidth: Math.min(2400, Math.max(360, cols * 7.6)), scale: view.scale ?? 1.5, wide: view.wide ?? 1 },
+      model.deps.links,
+    )
     const chart = Svg ? (
       <Box flexDirection="row">
         <Box flexShrink={0}>
@@ -488,6 +522,9 @@ export const register: Register = on => {
               {next.map((x, i) => (
                 <Text key={`cn-${p.id}-${x.q.id}-${x.m.id}`} color={dayNum(x.m.date) < today ? '#e0453a' : undefined}>
                   {i > 0 ? ' · ' : ''}◆ {x.q.id === p.id ? '' : `${x.q.name}: `}{x.m.name} {short(x.m.date)} ({rel(dayNum(x.m.date), today)})
+                  {(model.deps.earliest.get(keyOf(x.q, x.m)) ?? 0) > dayNum(x.m.date) && (
+                    <Text color="#b8860b"> → {short(dayIso(model.deps.earliest.get(keyOf(x.q, x.m)) as number))} at the earliest</Text>
+                  )}
                 </Text>
               ))}
             </Text>
@@ -647,23 +684,73 @@ export const register: Register = on => {
             .map(m => {
               const d = dayNum(m.date)
               const late = !m.done && d < today
+              const key = keyOf(p, m)
+              const pre = (model.deps.prereqs.get(key) ?? []).map(k => model.deps.index.get(k) as MsRef)
+              const nWaiting = (model.deps.dependents.get(key) ?? []).length
+              const e = model.deps.earliest.get(key)
+              const isRisk = !m.done && e !== undefined && e > d
+              const setAfter = (fn: (after: string[]) => string[]) =>
+                mutateProject($, p.id, q => ({
+                  ...q,
+                  milestones: q.milestones.map(x => {
+                    if (x.id !== m.id) return x
+                    const after = fn(x.after ?? [])
+                    return { ...x, after: after.length ? after : undefined }
+                  }),
+                }))
               return (
-                <Box key={`ms-${p.id}-${m.id}`} flexDirection="row" gap={1} alignItems="center">
-                  <Button
-                    key={`msd-${p.id}-${m.id}`}
-                    plain
-                    onPress={() =>
-                      void mutateProject($, p.id, q => ({
-                        ...q,
-                        milestones: q.milestones.map(x => (x.id === m.id ? { ...x, done: !x.done, doneOn: x.done ? undefined : dayIso(today) } : x)),
-                      }))
-                    }
-                  >
-                    {m.done ? '☑' : '☐'} {m.name} <Text dimColor={!late} color={late ? '#e0453a' : undefined}>{short(m.date)} · {m.done ? 'done' : rel(d, today)}</Text>
-                  </Button>
-                  <Button key={`msm-${p.id}-${m.id}`} plain dimColor onPress={() => void mutateProject($, p.id, q => ({ ...q, milestones: q.milestones.map(x => (x.id === m.id ? { ...x, date: shiftDate(x.date, -7) } : x)) }))}>−1w</Button>
-                  <Button key={`msp-${p.id}-${m.id}`} plain dimColor onPress={() => void mutateProject($, p.id, q => ({ ...q, milestones: q.milestones.map(x => (x.id === m.id ? { ...x, date: shiftDate(x.date, 7) } : x)) }))}>+1w</Button>
-                  <Button key={`msx-${p.id}-${m.id}`} plain dimColor onPress={() => void mutateProject($, p.id, q => ({ ...q, milestones: q.milestones.filter(x => x.id !== m.id) }))}>✕</Button>
+                <Box key={`ms-${p.id}-${m.id}`} flexDirection="column">
+                  <Box flexDirection="row" gap={1} flexWrap="wrap" alignItems="center">
+                    <Button
+                      key={`msd-${p.id}-${m.id}`}
+                      plain
+                      onPress={() =>
+                        void mutateProject($, p.id, q => ({
+                          ...q,
+                          milestones: q.milestones.map(x => (x.id === m.id ? { ...x, done: !x.done, doneOn: x.done ? undefined : dayIso(today) } : x)),
+                        }))
+                      }
+                    >
+                      {m.done ? '☑' : '☐'} {m.name} <Text dimColor={!late} color={late ? '#e0453a' : undefined}>{short(m.date)} · {m.done ? 'done' : rel(d, today)}</Text>
+                    </Button>
+                    <Button key={`msm-${p.id}-${m.id}`} plain dimColor onPress={() => void moveMs(p.id, m.id, shiftDate(m.date, -7))}>−1w</Button>
+                    <Button key={`msp-${p.id}-${m.id}`} plain dimColor onPress={() => void moveMs(p.id, m.id, shiftDate(m.date, 7))}>+1w</Button>
+                    <Select
+                      key={`msa-${p.id}-${m.id}`}
+                      label="after"
+                      value=""
+                      options={[{ value: '', label: '…' }, ...prereqOptions(plan, model.deps, key)]}
+                      onSelect={(v: string) => {
+                        if (v !== '') void setAfter(after => [...after, v])
+                      }}
+                    />
+                    <Button key={`msx-${p.id}-${m.id}`} plain dimColor onPress={() => void mutatePlan($, pl => dropRefs({ ...pl, projects: pl.projects.map(q => (q.id === p.id ? { ...q, milestones: q.milestones.filter(x => x.id !== m.id) } : q)) }, key))}>
+                      ✕
+                    </Button>
+                  </Box>
+                  {(pre.length > 0 || nWaiting > 0) && (
+                    <Box flexDirection="row" gap={1} flexWrap="wrap" alignItems="center" paddingLeft={3}>
+                      {pre.length > 0 && <Text dimColor>⛓ after</Text>}
+                      {pre.map(r => (
+                        <Button
+                          key={`msr-${p.id}-${m.id}-${r.key}`}
+                          plain
+                          dimColor
+                          onPress={() => void setAfter(after => after.filter(raw => (raw.includes('/') ? raw : `${p.id}/${raw}`) !== r.key))}
+                        >
+                          {`${r.p.id === p.id ? '' : `${r.p.name}: `}${r.m.name} (${r.m.done ? 'done' : short(r.m.date)}) ✕`}
+                        </Button>
+                      ))}
+                      {m.gap ? <Text dimColor>+{m.gap}d</Text> : null}
+                      {nWaiting > 0 && <Text dimColor>· {nWaiting} milestone{nWaiting > 1 ? 's wait' : ' waits'} on it</Text>}
+                      {isRisk && e !== undefined && <Text color="#b8860b">· cannot be before {short(dayIso(e))}</Text>}
+                      {isRisk && e !== undefined && (
+                        <Button key={`msmv-${p.id}-${m.id}`} onPress={() => void moveMs(p.id, m.id, dayIso(e))}>
+                          Move to {short(dayIso(e))}
+                        </Button>
+                      )}
+                    </Box>
+                  )}
                 </Box>
               )
             })}

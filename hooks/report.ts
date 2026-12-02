@@ -49,6 +49,12 @@ export const weeklyReport = (model: Model, sessions: readonly WorkSession[], sum
   const nSoon = model.dueSoon.length
   const waits = model.waiting
   const quiet = roots.filter(f => f.p.status === 'active' && f.time === 0)
+  const risksIn = (p: Project): string[] => {
+    const ids = new Set([p.id, ...info(p).desc.map(q => q.id)])
+    return model.atRisk
+      .filter(r => ids.has(r.ref.p.id))
+      .map(r => `${r.ref.p.id === p.id ? '' : `[${r.ref.p.name}] `}${r.ref.m.name}: planned ${short(r.ref.m.date)}, not before ${short(dayIso(r.earliest))}${r.by.length ? ` (after ${r.by.map(b => b.m.name).join(', ')})` : ''}`)
+  }
   const cell = (xs: string[]): string => (xs.length ? xs.join('; ').replace(/\|/g, '/') : '–')
 
   const out: string[] = []
@@ -56,7 +62,7 @@ export const weeklyReport = (model: Model, sessions: readonly WorkSession[], sum
   out.push('')
   out.push(
     `**${hours(total)}** of session time across ${roots.filter(f => f.time > 0).length} projects (parallel sessions split, so this is wall-clock time; it counts while a session is at work, not time at the desk). ` +
-      `Milestones: ${nDone} done this week, ${nLate} late, ${nSoon} due in the next 14 days.` +
+      `Milestones: ${nDone} done this week, ${nLate} late, ${nSoon} due in the next 14 days${model.atRisk.length ? `, ${model.atRisk.length} at risk from late prerequisites` : ''}.` +
       (waits.length ? ` Waiting on others in ${waits.length} project${waits.length > 1 ? 's' : ''}${waits.some(w => w.isDue) ? `, ${waits.filter(w => w.isDue).length} due a chase` : ''}.` : ''),
   )
   out.push('')
@@ -87,6 +93,8 @@ export const weeklyReport = (model: Model, sessions: readonly WorkSession[], sum
     if (f.done.length) out.push(`- **Done this week:** ${f.done.join('; ')}`)
     if (f.late.length) out.push(`- **Late:** ${f.late.join('; ')}`)
     if (f.next.length) out.push(`- **Next:** ${f.next.join('; ')}`)
+    const risks = risksIn(p)
+    if (risks.length) out.push(`- **At risk:** ${risks.join('; ')}`)
     const w = waitOf(p, today)
     if (w !== undefined && p.waiting) out.push(`- **Waiting on:** ${p.waiting.on} since ${short(p.waiting.since)} (${w.days} days)${w.isDue ? ', due a chase' : ''}`)
     if (f.sessions.length) out.push(`- **Sessions:** ${f.sessions.slice(0, 5).map(s => `${s.title} (${short(s.lastActive.slice(0, 10))})`).join('; ')}${f.sessions.length > 5 ? `; +${f.sessions.length - 5} more` : ''}`)

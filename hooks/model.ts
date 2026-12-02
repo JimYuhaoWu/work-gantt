@@ -1,6 +1,8 @@
 import type { Milestone, Plan, Project, Status, View, WorkSession } from '../types'
 import { dayIso, dayNum, isDate, rel, short } from './dates'
 import type { Row } from './gantt'
+import { depsOf, keyOf, risksOf } from './deps'
+import type { Deps, Risk } from './deps'
 import { activityOf, colorOf, descendantsOf, kidsOf, sessionsBy, spanOf } from './plan'
 import type { Activity, Span } from './plan'
 
@@ -43,6 +45,9 @@ export type Model = {
   dueSoon: { p: Project; m: Milestone }[]
   stale: Project[]
   waiting: Wait[]
+  deps: Deps
+  /** milestones whose prerequisites end too late for their dates */
+  atRisk: Risk[]
   /** every project's colour: a thread takes its parent's unless it sets its own */
   colors: Map<string, string>
 }
@@ -91,6 +96,7 @@ export const buildModel = (plan: Plan, sessions: readonly WorkSession[], view: V
     return p.color ?? (up !== undefined ? colorFor(up) : colorOf(p, plan.projects.indexOf(p)))
   }
 
+  const deps = depsOf(plan, today)
   const overdue: Model['overdue'] = []
   const dueSoon: Model['dueSoon'] = []
   const stale: Project[] = []
@@ -139,6 +145,7 @@ export const buildModel = (plan: Plan, sessions: readonly WorkSession[], view: V
       ].join('\n')
     }
     const w = waitOf(p, today)
+    const tag = (q: Project, m: Milestone) => ({ ...m, key: keyOf(q, m), earliest: deps.earliest.get(keyOf(q, m)) })
     const baseStart = p.baselineStart ?? p.start ?? dayIso(span.start)
     rows.push({
       id: p.id,
@@ -150,7 +157,7 @@ export const buildModel = (plan: Plan, sessions: readonly WorkSession[], view: V
       span,
       baseline: p.baselineEnd ? { start: dayNum(baseStart), end: dayNum(p.baselineEnd) } : undefined,
       // folded, a project shows its threads' milestones on its own row
-      milestones: isOpen ? p.milestones : all,
+      milestones: isOpen ? p.milestones.map(m => tag(p, m)) : it.ms.map(x => tag(x.q, x.m)),
       activity: it.act,
       // a share of milestones only means progress toward a set end date
       progress: p.status === 'done' ? 1 : p.end && all.length ? doneMs / all.length : 0,
@@ -165,5 +172,5 @@ export const buildModel = (plan: Plan, sessions: readonly WorkSession[], view: V
   }
   for (const p of ordered(roots)) visit(p, 0)
   const colors = new Map(plan.projects.map(p => [p.id, colorFor(p)]))
-  return { plan, today, rows, by, info, overdue, dueSoon, stale, waiting: waiting.sort((a, b) => Number(b.isDue) - Number(a.isDue) || b.days - a.days), colors }
+  return { plan, today, rows, by, info, overdue, dueSoon, stale, waiting: waiting.sort((a, b) => Number(b.isDue) - Number(a.isDue) || b.days - a.days), colors, deps, atRisk: risksOf(deps) }
 }

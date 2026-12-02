@@ -10,6 +10,10 @@ export type Milestone = {
   baseline?: string
   /** YYYY-MM-DD it was ticked done (set by the pane; absent for ones ticked before v0.4) */
   doneOn?: string
+  /** milestones this one waits on: "project-id/milestone-id", or a bare milestone id in the same project */
+  after?: string[]
+  /** days after the last prerequisite before this one can happen; absent = 0 */
+  gap?: number
 }
 
 /** someone or something the project waits on */

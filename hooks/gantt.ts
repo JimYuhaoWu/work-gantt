@@ -1,4 +1,7 @@
 import type { Milestone, Status } from '../types'
+
+/** a milestone as a row draws it: `key` places dependency arrows; `earliest` is set when its prerequisites make it late */
+export type RowMilestone = Milestone & { key?: string; earliest?: number }
 import { dayIso, dayNum, monthName, short } from './dates'
 import type { Activity, Span } from './plan'
 
@@ -11,7 +14,7 @@ export type Row = {
   isSelected: boolean
   span: Span
   baseline?: { start: number; end: number }
-  milestones: Milestone[]
+  milestones: RowMilestone[]
   activity: Activity[]
   progress: number
   /** 0 = top level; a thread is drawn indented under its parent */
@@ -67,7 +70,18 @@ const STYLE = [
 const open = (w: number, h: number, k: number): string =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.round(w * k)}" height="${Math.round(h * k)}" viewBox="0 0 ${w.toFixed(1)} ${h}" font-family="system-ui,-apple-system,Segoe UI,sans-serif">${STYLE}<rect class="bg" x="0" y="0" width="${w.toFixed(1)}" height="${h}"/>`
 
-export const ganttChart = (rows: readonly Row[], from: number, days: number, today: number, size: ChartSize): Chart => {
+/**
+ * `links`: prerequisite -> dependent milestone keys; an arrow is drawn for each pair whose diamonds are both on
+ * screen, red when the dependent cannot keep its date.
+ */
+export const ganttChart = (
+  rows: readonly Row[],
+  from: number,
+  days: number,
+  today: number,
+  size: ChartSize,
+  links: readonly { from: string; to: string }[] = [],
+): Chart => {
   const k = Math.min(4, Math.max(0.75, size.scale))
   const paneW = Math.max(300, size.paneWidth) / k
   // threads indent and highlighted rows carry detail lines: give the names more room
@@ -157,6 +171,8 @@ export const ganttChart = (rows: readonly Row[], from: number, days: number, tod
   out.push(`<line class="g" x1="0" y1="${HEAD}" x2="${plotW}" y2="${HEAD}" stroke-width="1"/>`)
   if (rows.length === 0) out.push(`<text class="d" x="8" y="${HEAD + 22}" font-size="12">No projects yet.</text>`)
 
+  /** where each milestone's diamond is drawn, for the dependency arrows */
+  const pos = new Map<string, { cx: number; cy: number; isRisk: boolean }>()
   rows.forEach((r, i) => {
     const top = tops[i]
     const rh = heights[i]
@@ -219,6 +235,16 @@ export const ganttChart = (rows: readonly Row[], from: number, days: number, tod
       if (d < from || d > from + days) continue
       const cx = x(d) + px / 2
       const late = !m.done && d < today
+      // its prerequisites end too late: a dashed diamond at the earliest day it can happen
+      const isRisk = !m.done && m.earliest !== undefined && m.earliest > d
+      if (m.key !== undefined) pos.set(m.key, { cx, cy: top + 13, isRisk })
+      if (isRisk && m.earliest !== undefined) {
+        const gx = Math.min(x(m.earliest) + px / 2, plotW - 9)
+        out.push(`<line x1="${(cx + 8).toFixed(1)}" y1="${top + 13}" x2="${(gx - 8).toFixed(1)}" y2="${top + 13}" stroke="#d4a017" stroke-width="1.5" stroke-dasharray="2 2"/>`)
+        out.push(
+          `<path d="M${gx.toFixed(1)} ${top + 5} l8 8 l-8 8 l-8 -8 z" fill="none" stroke="#d4a017" stroke-width="1.6" stroke-dasharray="3 2"><title>${esc(m.name)}: cannot be before ${esc(short(dayIso(m.earliest)))} (its prerequisites), planned ${esc(short(m.date))}</title></path>`,
+        )
+      }
       const look = m.done
         ? `class="ms" fill="${r.color}" stroke-width="2"`
         : late
@@ -233,6 +259,19 @@ export const ganttChart = (rows: readonly Row[], from: number, days: number, tod
     out.push('</g>')
     out.push(`<line class="g" x1="0" y1="${top + rh}" x2="${plotW}" y2="${top + rh}" stroke-width="0.5"/>`)
   })
+  // dependency arrows: from a prerequisite's diamond to the one that waits on it
+  for (const l of links) {
+    const a = pos.get(l.from)
+    const b = pos.get(l.to)
+    if (a === undefined || b === undefined) continue
+    const color = b.isRisk ? '#e0453a' : '#8c959f'
+    const x1 = a.cx + 9
+    const x2 = b.cx - 9
+    const xm = x2 - 6 > x1 ? x2 - 6 : x1 + 6
+    const d = a.cy === b.cy ? `M${x1.toFixed(1)} ${a.cy} H${x2.toFixed(1)}` : `M${x1.toFixed(1)} ${a.cy} H${xm.toFixed(1)} V${b.cy} H${x2.toFixed(1)}`
+    out.push(`<path d="${d}" fill="none" stroke="${color}" stroke-width="1.3"${b.isRisk ? ' stroke-dasharray="4 2"' : ''}/>`)
+    out.push(`<path d="M${x2.toFixed(1)} ${b.cy} l-5 -3.2 v6.4 z" fill="${color}"/>`)
+  }
   if (today >= from && today <= from + days) {
     const tx = x(today) + px / 2
     out.push(`<line x1="${tx.toFixed(1)}" y1="${HEAD - 4}" x2="${tx.toFixed(1)}" y2="${H - 14}" stroke="#e0453a" stroke-width="1.5"/>`)
