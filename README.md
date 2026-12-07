@@ -2,6 +2,13 @@
 
 A Claude Code mod: a pane beside the chat with a Gantt chart of your projects and milestones. It is fed by what you actually did in your Claude Code sessions.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/overview-dark.png">
+  <img alt="The Plan tab: project bars with milestones, activity ticks, threads, dependency arrows and waiting hatches" src="docs/img/overview-light.png" width="860">
+</picture>
+
+*The Plan tab's chart. Every figure in this README is drawn by the mod's own chart code from a made-up plan, and follows your GitHub light or dark theme. They show the charts only, not the pane's buttons and cards.*
+
 - **Timeline.** Each project gets a bar for its plan, with diamonds for milestones (red when overdue). A grey baseline line shows slip as `+Nd`, and a red line marks today.
 - **Real activity.** Under each bar, small ticks show the days you worked on that project in Claude Code, and how much. Sessions are matched to projects by folder or by keywords in the session title, and you can pin any session to a project by hand.
 - **Sessions tab.** Lists recent sessions per project with their last request and pull-request links, plus the `claude --resume <id>` line to reopen each one. Optionally, Claude summarizes a session on demand.
@@ -10,10 +17,50 @@ A Claude Code mod: a pane beside the chat with a Gantt chart of your projects an
 - **Staleness.** An active project with no session in 7 days gets a gold ring.
 - **Threads.** A project can have threads (sub-projects), and threads can have their own threads. Each thread has its own dates, milestones and sessions. Its parent's bracketed bar covers them all and rolls up their sessions and milestones. Use ▸/▾ to fold or unfold a project's threads.
 - **Highlight.** Star the projects you care about most. A highlighted project is listed first, its threads are unfolded, and its row is drawn taller, with milestone names, a bigger activity band and a two-line summary. It also gets a card under the chart with its next milestones, every thread's progress, its latest sessions and its digest. **Show: highlighted ★ only** hides everything else.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/threads-dark.png">
+  <img alt="A highlighted project with two threads under it" src="docs/img/threads-light.png" width="800">
+</picture>
+
+*Thesis is highlighted (★, taller row, detail lines) and has two threads. Its bracketed bar spans both, and the ticks under it roll up their sessions. Filled diamonds are done, red ones are overdue.*
+
 - **Time tab.** Hours of session time per week for the last 4 to 26 weeks, stacked by project, with a table of this week, last week and the whole window for every project and thread. A session counts while it writes something at least every 15 minutes, so a long job Claude runs alone counts too; it is session time, not time at the desk. Sessions running side by side in two projects split the time, so the totals are wall-clock hours.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/time-dark.png">
+  <img alt="The Time tab: stacked weekly hours per project and a table per project and thread" src="docs/img/time-light.png" width="600">
+</picture>
+
+*The Time tab over 12 weeks. Threads are counted inside their parent's bar and listed under it in the table.*
+
 - **Dependencies.** A milestone can wait on other milestones, in any project (**after** in its row). Arrows join them on the chart. The pane works out the earliest day each one can happen: a prerequisite not yet done counts as no earlier than today, so a late one pushes everything after it. A milestone that can no longer keep its date gets a dashed amber diamond at its earliest day, shows in the header as at risk, and offers **Move to** that day. Moving a milestone later with **+1w** moves what waits on it, only as far as needed; nothing is moved earlier.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/deps-dark.png">
+  <img alt="Dependency arrows between milestones, with one at risk" src="docs/img/deps-light.png" width="800">
+</picture>
+
+*“Submit thesis” waits on both chapters, and the grant waits on the review. “Imaging done” is late, so “Results” (32 days after it) can no longer keep its date: the red dashed arrow and the amber dashed diamond at its earliest possible day.*
+
 - **Waiting on.** Mark a project as waiting on someone ("sequencing facility", "reviewer 2"). The chart hatches it from the day the wait began to today and names who under the project. After 7 days without a chase it turns amber; **Chased today** resets the count and **Got it** ends the wait. A waiting project is not flagged as idle.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/status-dark.png">
+  <img alt="Waiting, idle, slipped and paused projects" src="docs/img/status-light.png" width="860">
+</picture>
+
+*Grant renewal has waited on its co-PIs for 11 days without a chase (hatched, amber). Data pipeline has had no session in 19 days (gold ring) and has slipped 22 days past its baseline (grey line, +22d). Lab website is paused (grey dot).*
+
 - **Weekly report.** The **Report** tab, or `/gantt report` in any chat, writes a one-page Markdown report of the last 7 days: time per project, milestones done, late and next, who you are waiting on, sessions, threads and each project's latest digest. It is saved under `~/.claude/work-gantt/reports/`, and because `/gantt report` prints it into the chat, you can ask Claude to turn it into an email or slides. **Refresh AI digests, then write** first rewrites the digest of every project with a session this week.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/report-dark.png">
+  <img alt="The start of a weekly report" src="docs/img/report-light.png" width="720">
+</picture>
+
+*The top of a weekly report, as GitHub shows the Markdown file.*
+
 - **Size controls.** **A−/A+** change the text size (100–300%). **Timeline** widens the chart up to 4×, and the wider timeline scrolls sideways while the project names stay put.
 
 ## Install
